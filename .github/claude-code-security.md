@@ -1,194 +1,189 @@
-# Claude Code on this repo: shared security notes
+# Claude on this repository: security notes
 
-Shared background for the two Claude Code workflows:
+Shared background for the two Claude workflows:
 
-- `.github/workflows/claude.yml` -- interactive `@claude` on PRs.
-- `.github/workflows/claude-review.yml` -- on-demand review via the
-  `claude-review` label.
+- `.github/workflows/claude.md`: `/claude` in a comment on a pull request, or
+  a task started by hand. Claude can build and test, and can hand back commits.
+- `.github/workflows/claude-review.md`: a code review when the `claude-review`
+  label is applied.
 
-**What lives where.** This file explains *how the setup works*: the
-authentication mechanism, how the `anthropics/claude-code-action` GitHub Action
-behaves, and why certain capabilities are absent. The workflow files carry the
-*per-line decisions* -- each grant, pin, and allowlist entry is justified
-inline, next to the line it governs, and defers here only for the shared
-mechanism. If you are changing a specific knob, its justification is in the
-YAML; if you are asking "how does the whole thing fit together", it is here.
+Both are GitHub Agentic Workflows (gh-aw, https://github.github.com/gh-aw/). We
+write the `.md` file. `gh aw compile` generates the `.lock.yml` file next to
+it, and GitHub runs the `.lock.yml`. Edit the `.md`, never the `.lock.yml`, and
+commit both.
 
-Keep it that way: do not move per-knob justifications into this file (they rot
-when separated from the line they explain), and do not let this file grow into
-"the real config, elsewhere".
+**What lives where.** This file explains how the setup works. The workflow
+files justify each setting next to the line it governs. Keep it that way.
 
-Both workflows are **propose-only**: Claude never pushes. Changes come back as
-GitHub suggestion blocks (one-click "Commit suggestion", authored by the human
-who clicks) or as a unified diff in a comment that a human applies with
-`git apply`. Everything below serves that property.
+## The rule
 
-## Authentication: Workload Identity Federation (WIF)
+No job that runs Claude, or code that Claude wrote, has permission to write to
+GitHub.
 
-There is **no static Anthropic API key** in this repo. Each run mints a
-short-lived GitHub Actions OIDC token (a JWT signed by GitHub, valid for
-minutes, whose claims describe the run) and the action sends it to Anthropic's
-WIF endpoint, which verifies GitHub's signature, matches the run's claims
-against our federation rule, and returns a short-lived Anthropic API token
-scoped to a dedicated, spend-capped workspace. The `anthropic_*` values in the
-workflows (rule id, org, service account, workspace) are **identifiers, not
-credentials** -- they select which federation rule applies, they do not
-authorize anything -- so they are safe to commit. They live in repo Actions
-*variables* as a single source of truth across the two files.
+Claude runs in gh-aw's sandbox with read-only GitHub tools. What it wants to
+publish (a comment, a review, commits) it writes down as a request. After
+Claude's job has ended, a second model pass checks the requests and the
+commits, and then a job that runs only gh-aw's own scripts carries them out.
+That job accepts only the kinds and numbers of request that the workflow file
+lists under `safe-outputs`.
 
-Requesting that OIDC JWT is the sole purpose of the `id-token: write`
-permission. Despite the name, it grants **no** write access to anything on
-GitHub: the OIDC token is an *identity assertion* about the run (a JWT whose
-claims describe repository, ref, workflow, actor), not an authorization, and it
-conveys zero GitHub API access. `write` here means only "this job may request
-such a token about itself"; there is no read variant (the permission is
-`write|none`).
+## The jobs
 
-Anthropic token lifetime is short (minutes); the action refreshes the OIDC
-token file in the background so long runs keep working. A leaked Anthropic
-token therefore expires quickly, and the minting path only works from inside
-this repo's own workflow runs.
+| Job | What runs in it | Can write |
+|---|---|---|
+| `pre_activation` | gh-aw's script: is the person allowed to start a run? In `claude.md` also our check of the pull request's branch | nothing |
+| `activation` | gh-aw's script: builds the prompt | `claude.md`: a reaction and a status comment on the pull request (`issues: write`, `pull-requests: write`). `claude-review.md`: nothing |
+| `agent` | Claude, in the sandbox | nothing. `id-token: write` is only the Anthropic login (below) |
+| `detection` | a second model pass over Claude's requests and commits | nothing |
+| `safe_outputs` | gh-aw's script: carries out the requests | `claude.md`: `contents: write`, `issues: write`, `pull-requests: write`. `claude-review.md`: `pull-requests: write` |
+| `conclusion` | gh-aw's script: final report | the same as `safe_outputs`. gh-aw has no setting that removes this |
 
-## No write-capable GitHub token exists in the job
+The `permissions:` block of each job in the `.lock.yml` is the authority. Read
+it again after every change and every gh-aw upgrade.
 
-This is what makes the workflows propose-only, and it takes **two** independent
-settings -- either alone leaves a write-capable token in the job:
+## What keeps the write jobs in bounds
 
-1. **Workflow `permissions: contents: read`** scopes the workflow's own
-   `GITHUB_TOKEN`.
-2. **Passing `github_token: ${{ github.token }}` to the action.** Without this,
-   the action's default path exchanges the run's OIDC token with Anthropic's
-   backend for a **GitHub App installation token**, and that exchange requests
-   `contents: write` *unconditionally* -- independent of the workflow's
-   `permissions:` block. Passing our own token short-circuits that exchange
-   (the action returns the provided token before ever calling it).
+- **They run no model and none of Claude's code.** Claude's commits reach
+  `safe_outputs` as a git bundle, which is data. Nothing from it is executed.
+- **None of Claude's requests to write to GitHub is carried out if the
+  detection job flags Claude's output or cannot run**
+  (`threat-detection.continue-on-error: false`). gh-aw's own status comment is
+  still updated, and the run's summary page and artifacts still show what
+  Claude wrote.
+- **Commits go to one new branch under `agent/`.** `safe_outputs` forces the
+  name (`branch-prefix`).
+- **GitHub itself refuses a workflow's token anything else.** Two repository
+  rulesets, "Workflow tokens may write only under agent/ (branches)" and
+  "Workflow tokens may not write tags", refuse a workflow's token every tag
+  and every branch outside `agent/`. People, Dependabot and the merge queue
+  are on the rulesets' bypass lists; `github-actions[bot]` is not. Do not add
+  it.
+- **The workflows use their own token and no other** (the `github-token:`
+  lines, and `github-token-for-extra-empty-commit: none`). The rulesets would
+  not confine a personal token or a GitHub App's token. gh-aw still reads some
+  repository secrets by name: to check them, to redact them from logs, and
+  (`GH_AW_DEFAULT_OTLP_...`) to send telemetry about runs to an endpoint. Do
+  not create a repository secret whose name starts with `GH_AW_`.
+- **Jane Street's internal CI (the `jane` check) never builds the compiler
+  from a pull request whose branch is under `agent/`.** So Claude's code does
+  not run there until a person has taken it (below), and such a pull request
+  cannot merge into `main`, where `jane` is required. The prefix in
+  `claude.md` and the one in that CI must change together: ask @jvanburen.
+- **Claude can comment on a review but cannot approve one**
+  (`allowed-events: [COMMENT]`).
+- **A change that touches `.github/`, another top-level dot-directory, or a
+  file with a name on gh-aw's list (`AGENTS.md`, `CLAUDE.md`, `README.md`,
+  `CODEOWNERS` and others) is refused whole** (`protected-files: blocked`). A
+  workflow's token cannot push workflow files in any case. This does not
+  cover the build files, such as `flake.nix`, `dune-project` and the
+  Makefiles: read those with the rest of the change.
+- **GitHub Actions cannot open or approve pull requests here.** That is the
+  organization setting "Allow GitHub Actions to create and approve pull
+  requests", and it stays off: with it on, anyone with write access could have
+  a workflow approve their own pull request. So when Claude has commits,
+  `safe_outputs` pushes the branch and opens an issue with a link that opens
+  the pull request.
 
-So `contents: read` alone is a trap: the obvious knob does not govern the
-non-obvious credential. Both lines together give the invariant: no
-write-capable GitHub token exists anywhere in the job. The only tradeoff is
-cosmetic -- comments post as `github-actions[bot]` rather than `claude[bot]`.
+## How to take Claude's commits
 
-## The Claude GitHub App is deliberately NOT installed
+- **Claude worked on your pull request.** Open the pull request from the
+  `agent/` branch into your branch (the link is in the issue), read it, and
+  merge it. The merge is where you take responsibility for the code. Check
+  that the pull request goes into your branch and shows only Claude's commits.
+- **Otherwise** the pull request goes into `main`, where it cannot merge as it
+  is: `jane` does not run for a branch under `agent/`. Check out the commit,
+  read the whole change against `main`, and push that same commit to a branch
+  of your own. Open your pull request from that branch.
 
-The app exists only to perform the token exchange we bypass; installing it
-would be a standing `contents: write` grant on this repo exercisable by
-Anthropic's backend. Its absence is also a tripwire: if someone later removes
-the `github_token` line, the action fails loudly at the app exchange ("app not
-installed") rather than silently acquiring a write token.
+  ```
+  git fetch origin main
+  git fetch origin agent/NAME
+  git checkout --detach FETCH_HEAD
+  git diff origin/main...HEAD
+  git push origin HEAD:refs/heads/YOUR-BRANCH
+  ```
 
-## Who can trigger Claude
+Reading is enough to decide. Do not build an `agent/` branch on a Jane Street
+machine before you take it.
 
-Only human accounts with **write access** to this repo can trigger either
-workflow, enforced by the action itself (not merely by our trigger conditions):
-`checkWritePermissions` runs in the action's `prepare` step for every entity
-context (both tag and agent mode), and `checkHumanActor` rejects bot actors
-absent from the `allowed_bots` list. We pin the weakening knobs --
-`allowed_non_write_users: ""` and `allowed_bots: ""` -- empty in both files so
-loosening them requires a visible diff.
+## Who can start Claude
 
-`allowed_bots` warrants caution on a public repo: allowed bots are **not**
-checked for repo permissions, so `'*'` would mean roughly "anyone willing to
-register a GitHub App can trigger the action". Keep it empty.
+Only people with the write, maintain or admin role (`roles:`). gh-aw checks
+this in `pre_activation`, before anything from the pull request is checked out
+or run. A GitHub App cannot start a run (`bots:` is not set).
 
-## Fork PRs are not run
+Neither workflow runs on a pull request from a fork, as before. Both run on
+pull requests from branches under `agent/`, so Claude can be asked to review
+or to go on with its own work.
 
-Neither workflow runs Claude against code from a forked repository. The two
-enforce this differently because their triggers differ:
+The workflows that these two replaced, `claude.yml` and `claude-review.yml`,
+are disabled in the repository's Actions settings. Leave them disabled.
+Branches made before they were deleted still carry the files, and for a
+label or an inline review comment GitHub takes the workflow file from the pull
+request's merge with its base branch, not from `main`.
 
-- **`claude-review.yml`** (`pull_request: labeled`): the payload carries
-  `pull_request.head.repo.full_name`, so a one-line job `if:` excludes forks.
-  Independently, GitHub downgrades a fork PR run's write permissions to read,
-  and since `id-token` has no read level, WIF cannot authenticate on a fork PR
-  at all -- a second, independent layer.
+A run of `claude.md` that is started by hand works on the branch it was
+started from and on nothing else. gh-aw's `aw_context` input, which can name
+any pull request to check out, must be empty. The branch must not be under
+`agent/`: a run started by hand uses the workflow file of its branch, and on
+an agent branch Claude chose the commit that file comes from.
 
-- **`claude.yml`** (comment/review events): these are **base-repository**
-  events that run with full permissions even when the comment is on a fork PR
-  -- GitHub's fork downgrade does **not** apply to them. So this workflow
-  rejects fork PRs with an explicit guard step that asks the API for the PR's
-  head repo and fails the job if it is not this repo. (An API call is needed
-  because the comment-event payloads do not carry the head repo, unlike the
-  `pull_request` payload.)
+## Authentication: Workload Identity Federation
 
-Background on why running workflows against fork-controlled code in a privileged
-context is dangerous ("pwn requests"):
-https://securitylab.github.com/resources/github-actions-preventing-pwn-requests/
+There is no static Anthropic API key. Each run asks GitHub for a short-lived
+OIDC token that describes the run, and exchanges it with Anthropic for a
+short-lived API token, scoped to a dedicated workspace. gh-aw does the
+exchange in a proxy outside Claude's container, so Claude sees neither token.
 
-## Tag mode vs. agent mode (why the two files differ)
+The `ANTHROPIC_*` values are repository variables. They are identifiers, not
+credentials. `id-token: write` permits only the request for that OIDC token.
+It grants no write access to anything on GitHub.
 
-The action auto-detects its mode from whether a `prompt` input is supplied, and
-the mode drives most of the differences between the two workflows:
+## The sandbox
 
-- **Tag mode** (`claude.yml`, no `prompt`): responds to `@claude` mentions.
-  Creates an auto-tracking progress comment, pre-fetches PR data into the
-  prompt, and prepends a baseline toolset (read-only file tools, its
-  comment-update and CI MCP tools, and git commit/push grants that are *inert*
-  against our read-only token) with `--permission-mode acceptEdits`, which
-  permits file edits inside the checkout only (wanted, so Claude can build and
-  test before proposing a diff).
-
-- **Agent mode** (`claude-review.yml`, has `prompt`): runs the prompt directly.
-  Creates no tracking comment and does not pre-fetch the diff, which is why the
-  review workflow needs `gh pr diff`/`gh pr view` to read the PR and
-  `gh pr comment` to post its summary -- capabilities tag mode provides for
-  free. Those are narrowly scoped subcommands riding the
-  `pull-requests: write` / `contents: read` grants already held; deliberately
-  not a general `Bash(gh:*)` (which would expose `gh api` to any endpoint).
-
-In both modes the CI-reading tools (`mcp__github_ci__*`) mount only when they
-appear in `--allowedTools` *and* the workflow token passes the action's runtime
-`actions: read` probe.
-
-## `.claude/settings.json` cannot widen permissions in CI
-
-The repo's `.claude/settings.json` is read from the checked-out ref, which on a
-PR is PR-head content. It cannot *widen* Claude's permissions in CI: `allow`
-rules in a committed settings file take effect only after the interactive
-workspace-trust dialog is accepted, and in the non-interactive mode the action
-uses, no dialog appears and those rules stay ignored. Its `deny`/`ask` rules do
-still apply (they only restrict). The authoritative tool policy therefore lives
-in the workflow files (on the default branch), not in settings.json.
-
-Receipts: Claude Code permissions docs (workspace-trust + non-interactive
-paragraphs); `settingSources: [user, project, local]` in
-`base-action/src/parse-sdk-options.ts`.
+- Claude's outbound network is limited to an allowlist (`network:`): gh-aw's
+  defaults and, in `claude.md`, the two Nix caches. It has no web search or
+  web fetch.
+- In `claude.md`, Claude works in the flake's devShell. Before the sandbox
+  starts, Nix evaluates the pull request's flake on the runner, and fetches
+  and builds the devShell's dependencies in Nix's own build sandbox. The
+  devShell itself, including the flake's `shellHook`, is entered only inside
+  gh-aw's sandbox. The Nix store is mounted read-only, without the Nix
+  daemon's socket. On an agent branch, Claude wrote the flake. Evaluating a
+  flake starts no program from it, and Nix builds only in its sandbox. If a
+  bug in Nix let the flake out, it would reach what Claude's job has on the
+  runner: a read-only token, the Anthropic login and the network. It could
+  also forge Claude's requests and make the detection job skip them. It would
+  not reach a job that can write, and the limits of `safe_outputs` would
+  still apply.
+- After gh-aw checks out a pull request, it puts back the directories
+  `.github`, `.claude` and `.agents` and the top-level `AGENTS.md` and
+  `CLAUDE.md` from `main` (for a review, from the pull request's base). So a
+  pull request cannot change those for its own run. Instruction files deeper
+  in the tree are the pull request's.
+- Claude's job can read the Actions cache and cannot write it (`cache-mode:
+  read` in the `.lock.yml`).
+- Nix substitutes from the `oxcaml` Cachix cache without an auth token, so
+  nothing built in a Claude session can enter the cache.
+- `bash: [":*"]` allows any command. The command list is not the boundary. The
+  sandbox, the read-only token and the publish job are.
 
 ## Untrusted input
 
-PR titles, bodies, comments, and review text are attacker-influenced on a
-public repo and are fed to Claude. The action does best-effort sanitization of
-hidden-markdown tricks (HTML comments, invisible characters), but that is not
-the boundary. The boundary is the rest of this document: with no write token
-and no fork runs, and with triggering limited to write-access humans, a
-successful injection can post comments and consume the capped Anthropic budget
--- it cannot push code.
+Pull request titles, bodies, comments and code are attacker-influenced on a
+public repository, and Claude reads them. Assume that an injection succeeds.
+In one run it can then get at most: in `claude.md`, one comment, one review
+with up to 20 inline comments, one branch under `agent/` and one issue or
+draft pull request for it; in `claude-review.md`, one review with up to 30
+inline comments. It can also spend the run's model budget. gh-aw counts
+spending in "AI credits" of $0.01, from its own price table, and stops a job
+at a limit: 10,000 ($100) in both workflows, or the value of the repository
+variable `CLAUDE_MAX_AI_CREDITS` (a positive whole number; gh-aw falls back
+to 1,000 if it is not a number). The limit applies to Claude's job and,
+separately, to the detection job. gh-aw's daily limit does not apply to runs
+that a comment, a label or a person starts, so the overall limit is the spend
+cap of the Anthropic workspace. It cannot push anywhere else, approve or
+merge a pull request, or change workflows.
 
-## Explicitly prohibited actions
-
-None of the grants these require are present in either workflow; listed with the
-grant each would need, as a checklist against accidental future widening:
-
-- **Pushing commits / editing files / creating branches or tags**: needs
-  `contents: write`.
-- **Merging a PR**: needs `contents: write` on top of `pull-requests: write`
-  (every merge method creates commits and moves the base ref; there is no
-  fast-forward PR merge).
-- **Creating or approving PRs**: gated by the org/repo setting "Allow GitHub
-  Actions to create and approve pull requests", which is default-off for
-  organizations and must stay off.
-- **Creating issues**: needs `issues: write` (these workflows do not use
-  issues).
-- **Modifying workflow files**: `workflows` is not a grantable scope on the
-  `permissions:` key, and is moot since contents is read-only.
-- **Poisoning the Actions cache**: these workflows write no Actions cache. Nix
-  dependencies are substituted from the `oxcaml` Cachix cache over HTTPS,
-  read-only (no auth token in these jobs). There is no `permissions:`-level way
-  to drop cache-write unconditionally (cache access uses the runner's
-  `ACTIONS_RUNTIME_TOKEN`, outside the permissions system); we rely on "writes
-  no cache" plus GitHub's read-only-cache-token behavior for
-  untrusted/default-branch triggers.
-
-## The Cachix cache
-
-The `oxcaml` Cachix cache is a CI build-time optimization only. These workflows
-read from it (no auth token); write access is gated to trusted refs
-(push/merge_group) in `nix-github-actions.yml`, so PR builds cannot populate it.
+Every run is public. The request, Claude's transcript and its commits are
+uploaded as workflow artifacts, which anyone signed in to GitHub can download.
