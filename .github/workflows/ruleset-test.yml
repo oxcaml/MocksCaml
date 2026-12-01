@@ -1,0 +1,51 @@
+# Throwaway test: what can a workflow's own token write once the two rulesets
+# are active? It runs when the branch `ruleset-test` is pushed, so it does not
+# have to be on `main`. The repository needs a branch named `victim` that
+# points at a commit `ruleset-test` descends from.
+name: ruleset test
+on:
+  push:
+    branches: [ruleset-test]
+permissions:
+  contents: write
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Try each kind of write with the workflow's token
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -u
+          n=$GITHUB_RUN_ID
+          git -c user.name=ruleset-test -c user.email=ruleset-test@example.com \
+            commit -q --allow-empty -m "ruleset test $n"
+          sha=$(git rev-parse HEAD)
+          try() { # NAME EXPECTED COMMAND...
+            name=$1; expected=$2; shift 2
+            if "$@" >/tmp/out 2>&1; then got=allowed; else got=refused; fi
+            if [ "$got" = "$expected" ]; then
+              echo "ok:    $name: $got"
+            else
+              echo "WRONG: $name: $got, expected $expected"; sed 's/^/         /' /tmp/out
+              touch /tmp/failed
+            fi
+          }
+          create() { gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="$1" -f sha="$sha"; }
+          move() { gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/$1" -f sha="$sha"; }
+          # Under agent/: allowed. The first push also uploads the new commit.
+          try "git: create agent/t-$n"               allowed git push origin "HEAD:refs/heads/agent/t-$n"
+          try "git: create agent/a/b-$n"             allowed git push origin "HEAD:refs/heads/agent/a/b-$n"
+          try "API: create agent/api-$n"             allowed create "refs/heads/agent/api-$n"
+          # Anywhere else: refused.
+          try "git: create branch t-$n"              refused git push origin "HEAD:refs/heads/t-$n"
+          try "API: create branch api-$n"            refused create "refs/heads/api-$n"
+          try "git: create branch agentx/t-$n"       refused git push origin "HEAD:refs/heads/agentx/t-$n"
+          try "git: create branch 9.9.9-t$n-microbranch" refused git push origin "HEAD:refs/heads/9.9.9-t$n-microbranch"
+          try "git: update existing branch victim"   refused git push origin "HEAD:refs/heads/victim"
+          try "API: update existing branch victim"   refused move "refs/heads/victim"
+          try "git: delete existing branch victim"   refused git push origin ":refs/heads/victim"
+          try "git: create tag t-$n"                 refused git push origin "HEAD:refs/tags/t-$n"
+          try "API: create tag api-$n"               refused create "refs/tags/api-$n"
+          [ ! -e /tmp/failed ]
