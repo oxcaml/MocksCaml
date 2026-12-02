@@ -17,8 +17,9 @@
 # repository ruleset gated on code-scanning alerts.
 #
 # Deliberate exceptions are suppressed inline with `# zizmor: ignore[rule]`
-# comments next to prose explaining each exception; add a zizmor.yml config
-# at the repo root if broader suppressions become necessary.
+# comments next to prose explaining each exception. The exceptions for the
+# generated gh-aw workflows (*.lock.yml), which cannot carry such comments,
+# are in .github/zizmor.yml.
 
 name: zizmor
 
@@ -37,7 +38,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 jobs:
@@ -51,12 +52,12 @@ jobs:
       actions: read # needed by zizmor-action's SARIF upload (github/codeql-action)
     steps:
       - name: Checkout repository
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Run zizmor 🌈
-        uses: zizmorcore/zizmor-action@192e21d79ab29983730a13d1382995c2307fbcaa # v0.5.7
+        uses: zizmorcore/zizmor-action@cc914d7f3750a2d13d75c7f184a1060aa0e9d482 # v0.6.4
         with:
           inputs: .github
           advanced-security: true
