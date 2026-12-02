@@ -1,0 +1,72 @@
+# CYBERSECURITY WARNING: DO NOT give workflows write permission to any source code repo.
+# If you want this functionality, ask for help from a subset of:
+# @jvanburen @glittershark @mshinwell
+#
+# (This workflow complies: it only reads the repository.)
+#
+# --------------------------------------------------------------------------
+#
+# Checks that the compiled gh-aw workflows are up to date.
+#
+# Each GitHub Agentic Workflow (https://github.github.com/gh-aw/) is two files
+# in .github/workflows/: NAME.md, which we write, and NAME.lock.yml, which
+# `gh aw compile` generates from it and which GitHub runs. This check compiles
+# the .md files again and fails if the result differs from what is committed:
+# someone changed a .md file without compiling, edited a .lock.yml by hand, or
+# compiled with another version of gh-aw.
+
+name: gh-aw lock files
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/*.md'
+      - '.github/workflows/*.lock.yml'
+      - '.github/workflows/gh-aw-lock-files.yml'
+      - '.github/aw/**'
+      - '.gitattributes'
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Lock files are up to date
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read # checkout
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The version here, the one that compiled the committed .lock.yml files
+      # (see the first lines of any of them) and the pin of
+      # github/gh-aw-actions/setup in .github/aw/actions-lock.json must be the
+      # same. Change them together.
+      - name: Install gh-aw
+        uses: github/gh-aw/actions/setup-cli@399a445fe2d8926c616b54b1b82a16b5b2be4445 # v1.2.2
+        with:
+          version: v1.2.2
+
+      - name: Compile the workflows
+        env:
+          GH_TOKEN: ${{ github.token }} # gh-aw asks GitHub for the commits of the actions it pins
+        run: gh aw compile
+
+      - name: Compare with the committed files
+        run: |
+          if ! git diff --exit-code; then
+            echo "::error::The committed gh-aw files are not what 'gh aw compile' (v1.2.2) generates. Run it and commit the result."
+            exit 1
+          fi
+          if [ -n "$(git status --porcelain)" ]; then
+            git status --short
+            echo "::error::'gh aw compile' created files that are not committed."
+            exit 1
+          fi
