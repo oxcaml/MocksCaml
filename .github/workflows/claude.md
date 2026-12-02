@@ -153,6 +153,11 @@ engine:
 # the CLAUDE_RUNNER repository variable, so that oxcaml/MocksCaml, which has no
 # WarpBuild runners, can run this file unchanged on `ubuntu-latest`.
 runs-on: ${{ vars.CLAUDE_RUNNER || 'warp-ubuntu-latest-x64-8x' }}
+# EXPERIMENT, in oxcaml/MocksCaml only: the runner of gh-aw's small jobs (the
+# first two, the publish job and the last), from a variable, to compare how
+# fast they start and finish on different runners. gh-aw's default is
+# ubuntu-slim, except for the publish job, which it puts on ubuntu-latest.
+runs-on-slim: ${{ vars.CLAUDE_SMALL_RUNNER || 'ubuntu-slim' }}
 timeout-minutes: 90
 
 models:
