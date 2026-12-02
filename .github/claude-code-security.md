@@ -84,6 +84,29 @@ it again after every change and every gh-aw upgrade.
   `safe_outputs` pushes the branch and opens an issue with a link that opens
   the pull request.
 
+## Upgrading gh-aw
+
+The compiled `.lock.yml` files, the actions they pin and gh-aw's compiler
+belong together, so only the compiler changes a `.lock.yml` file. Dependabot
+is told to leave those files alone (`exclude-paths` in
+`.github/dependabot.yml`).
+
+An upgrade goes like this:
+
+1. Dependabot opens a pull request that moves the pin of
+   `github/gh-aw/actions/setup-cli` in `.github/workflows/gh-aw-lock-files.yml`
+   to a new gh-aw version.
+2. The "gh-aw lock files" check on that pull request compiles the workflows
+   with the new version and fails, because the committed files are from the
+   old one.
+3. A person installs that gh-aw version, runs `gh aw compile` in a checkout of
+   the pull request's branch, and pushes the result to it. A workflow cannot do
+   this step: GitHub lets no workflow token write workflow files.
+4. Before merging, read the diff of the `.lock.yml` files: each job's
+   `permissions:` and which token each step uses. Then remove the entries of
+   `.github/zizmor.yml` one rule at a time, run zizmor, and put back only what
+   is still needed.
+
 ## How to take Claude's commits
 
 - **Claude worked on your pull request.** Open the pull request from the
