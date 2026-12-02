@@ -6,8 +6,9 @@
 # --------------------------------------------------------------------------
 #
 # Source of a GitHub Agentic Workflow (https://github.github.com/gh-aw/).
-# `gh aw compile claude` generates claude.lock.yml from this file; GitHub runs
-# the .lock.yml. Edit this file, never the .lock.yml, and commit both.
+# tools/ci/actions/gh-aw-compile.py generates claude.lock.yml from this file, with
+# `gh aw compile`; GitHub runs the .lock.yml. Edit this file, never the
+# .lock.yml, run that script, and commit both.
 #
 # Claude for pull requests. Two ways to start it:
 #
