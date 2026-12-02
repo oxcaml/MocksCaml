@@ -8,13 +8,9 @@ Shared background for the two Claude workflows:
   label is applied.
 
 Both are GitHub Agentic Workflows (gh-aw, https://github.github.com/gh-aw/). We
-write the `.md` file. `tools/ci/actions/gh-aw-compile.py` generates the
-`.lock.yml` file next to it, and GitHub runs the `.lock.yml`. Edit the `.md`,
-never the `.lock.yml`, run the script, and commit both. The script runs
-`gh aw compile` and then marks, with `# zizmor: ignore[...]` comments, the
-zizmor findings in the generated code that we accept. A check in CI
-(`gh-aw-lock-files.yml`) fails if the committed files are not what the script
-generates.
+write the `.md` file. `gh aw compile` generates the `.lock.yml` file next to
+it, and GitHub runs the `.lock.yml`. Edit the `.md`, never the `.lock.yml`, and
+commit both.
 
 **What lives where.** This file explains how the setup works. The workflow
 files justify each setting next to the line it governs. Keep it that way.
@@ -103,14 +99,13 @@ An upgrade goes like this:
 2. The "gh-aw lock files" check on that pull request compiles the workflows
    with the new version and fails, because the committed files are from the
    old one.
-3. A person installs that gh-aw version, runs
-   `tools/ci/actions/gh-aw-compile.py` in a checkout of the pull request's
-   branch, and pushes the result to it. A workflow cannot do this step: GitHub
-   lets no workflow token write workflow files.
+3. A person installs that gh-aw version, runs `gh aw compile` in a checkout of
+   the pull request's branch, and pushes the result to it. A workflow cannot do
+   this step: GitHub lets no workflow token write workflow files.
 4. Before merging, read the diff of the `.lock.yml` files: each job's
-   `permissions:` and which token each step uses. If zizmor reports a finding
-   in a `.lock.yml` file, read it. Add a pattern for it to the script only if
-   we accept that finding.
+   `permissions:` and which token each step uses. Then remove the entries of
+   `.github/zizmor.yml` one rule at a time, run zizmor, and put back only what
+   is still needed.
 
 GitHub can also force an upgrade. At the start of every run, gh-aw fetches a
 compatibility list from github/gh-aw-actions and refuses to go on if the gh-aw

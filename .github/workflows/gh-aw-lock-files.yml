@@ -10,11 +10,10 @@
 #
 # Each GitHub Agentic Workflow (https://github.github.com/gh-aw/) is two files
 # in .github/workflows/: NAME.md, which we write, and NAME.lock.yml, which
-# tools/ci/actions/gh-aw-compile.py generates from it and which GitHub runs.
-# That script runs `gh aw compile` and then marks the zizmor findings we accept
-# with comments. This check runs it again and fails if the result differs from
-# what is committed: someone changed a .md file without running the script,
-# edited a .lock.yml by hand, or compiled with another version of gh-aw.
+# `gh aw compile` generates from it and which GitHub runs. This check compiles
+# the .md files again and fails if the result differs from what is committed:
+# someone changed a .md file without compiling, edited a .lock.yml by hand, or
+# compiled with another version of gh-aw.
 
 name: gh-aw lock files
 
@@ -24,7 +23,6 @@ on:
       - '.github/workflows/*.md'
       - '.github/workflows/*.lock.yml'
       - '.github/workflows/gh-aw-lock-files.yml'
-      - 'tools/ci/actions/gh-aw-compile.py'
       - '.github/aw/**'
       - '.gitattributes'
 
@@ -69,19 +67,18 @@ jobs:
       - name: Compile the workflows
         env:
           GH_TOKEN: ${{ github.token }} # gh-aw asks GitHub for the commits of the actions it pins
-        # Also checks that the zizmor comments it adds change nothing else.
-        run: tools/ci/actions/gh-aw-compile.py --require-yaml-check
+        run: gh aw compile
 
       - name: Compare with the committed files
         env:
           GH_AW_VERSION: ${{ steps.version.outputs.version }}
         run: |
           if ! git diff --exit-code; then
-            echo "::error::The committed gh-aw files are not what tools/ci/actions/gh-aw-compile.py generates with gh-aw $GH_AW_VERSION. Run it with that version and commit the result."
+            echo "::error::The committed gh-aw files are not what 'gh aw compile' ($GH_AW_VERSION) generates. Run it with that version and commit the result."
             exit 1
           fi
           if [ -n "$(git status --porcelain)" ]; then
             git status --short
-            echo "::error::tools/ci/actions/gh-aw-compile.py created files that are not committed."
+            echo "::error::'gh aw compile' created files that are not committed."
             exit 1
           fi
