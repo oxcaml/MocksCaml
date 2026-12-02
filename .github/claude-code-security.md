@@ -107,6 +107,12 @@ An upgrade goes like this:
    `.github/zizmor.yml` one rule at a time, run zizmor, and put back only what
    is still needed.
 
+GitHub can also force an upgrade. At the start of every run, gh-aw fetches a
+compatibility list from github/gh-aw-actions and refuses to go on if the gh-aw
+version that compiled the workflow is blocked there or older than the minimum.
+When that happens, `/claude` and the reviews fail, with that reason in the run,
+until the steps above are done. The rest of CI is not affected.
+
 ## How to take Claude's commits
 
 - **Claude worked on your pull request.** Open the pull request from the
