@@ -45,14 +45,24 @@ jobs:
         with:
           persist-credentials: false
 
-      # The version here, the one that compiled the committed .lock.yml files
-      # (see the first lines of any of them) and the pin of
-      # github/gh-aw-actions/setup in .github/aw/actions-lock.json must be the
-      # same. Change them together.
+      # The gh-aw version is the one in the comment after the pin of setup-cli
+      # below, and nowhere else. Dependabot keeps that pin and its comment up
+      # to date, so its pull request for a new gh-aw makes this check compile
+      # with the new version and fail, until someone pushes the recompiled
+      # files to that pull request. See "Upgrading gh-aw" in
+      # .github/claude-code-security.md.
+      - name: Read the gh-aw version from the pin below
+        id: version
+        run: |
+          version=$(sed -n 's|.*github/gh-aw/actions/setup-cli@[0-9a-f]\{40\} # \(v[0-9][0-9.]*\)$|\1|p' .github/workflows/gh-aw-lock-files.yml)
+          echo "gh-aw version: $version"
+          [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
       - name: Install gh-aw
         uses: github/gh-aw/actions/setup-cli@399a445fe2d8926c616b54b1b82a16b5b2be4445 # v1.2.2
         with:
-          version: v1.2.2
+          version: ${{ steps.version.outputs.version }}
 
       - name: Compile the workflows
         env:
@@ -60,9 +70,11 @@ jobs:
         run: gh aw compile
 
       - name: Compare with the committed files
+        env:
+          GH_AW_VERSION: ${{ steps.version.outputs.version }}
         run: |
           if ! git diff --exit-code; then
-            echo "::error::The committed gh-aw files are not what 'gh aw compile' (v1.2.2) generates. Run it and commit the result."
+            echo "::error::The committed gh-aw files are not what 'gh aw compile' ($GH_AW_VERSION) generates. Run it with that version and commit the result."
             exit 1
           fi
           if [ -n "$(git status --porcelain)" ]; then
