@@ -163,6 +163,11 @@ It grants no write access to anything on GitHub.
   in the tree are the pull request's.
 - Claude's job can read the Actions cache and cannot write it (`cache-mode:
   read` in the `.lock.yml`).
+- For a label or an inline review comment, gh-aw reads the prompt (the `.md`
+  file) from the pull request's base branch, not from the pull request. So a
+  pull request cannot change the prompt for its own run, and a change to these
+  workflows can be tried only once it is on a base branch. Use
+  oxcaml/MocksCaml for that.
 - Nix substitutes from the `oxcaml` Cachix cache without an auth token, so
   nothing built in a Claude session can enter the cache.
 - `bash: [":*"]` allows any command. The command list is not the boundary. The
