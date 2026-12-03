@@ -84,6 +84,35 @@ it again after every change and every gh-aw upgrade.
   `safe_outputs` pushes the branch and opens an issue with a link that opens
   the pull request.
 
+## Upgrading gh-aw
+
+The compiled `.lock.yml` files, the actions they pin and gh-aw's compiler
+belong together, so only the compiler changes a `.lock.yml` file. Dependabot
+is told to leave those files alone (`exclude-paths` in
+`.github/dependabot.yml`).
+
+An upgrade goes like this:
+
+1. Dependabot opens a pull request that moves the pin of
+   `github/gh-aw/actions/setup-cli` in `.github/workflows/gh-aw-lock-files.yml`
+   to a new gh-aw version.
+2. The "gh-aw lock files" check on that pull request compiles the workflows
+   with the new version and fails, because the committed files are from the
+   old one.
+3. A person installs that gh-aw version, runs `gh aw compile` in a checkout of
+   the pull request's branch, and pushes the result to it. A workflow cannot do
+   this step: GitHub lets no workflow token write workflow files.
+4. Before merging, read the diff of the `.lock.yml` files: each job's
+   `permissions:` and which token each step uses. Then remove the entries of
+   `.github/zizmor.yml` one rule at a time, run zizmor, and put back only what
+   is still needed.
+
+GitHub can also force an upgrade. At the start of every run, gh-aw fetches a
+compatibility list from github/gh-aw-actions and refuses to go on if the gh-aw
+version that compiled the workflow is blocked there or older than the minimum.
+When that happens, `/claude` and the reviews fail, with that reason in the run,
+until the steps above are done. The rest of CI is not affected.
+
 ## How to take Claude's commits
 
 - **Claude worked on your pull request.** Open the pull request from the
@@ -163,6 +192,11 @@ It grants no write access to anything on GitHub.
   in the tree are the pull request's.
 - Claude's job can read the Actions cache and cannot write it (`cache-mode:
   read` in the `.lock.yml`).
+- For a label or an inline review comment, gh-aw reads the prompt (the `.md`
+  file) from the pull request's base branch, not from the pull request. So a
+  pull request cannot change the prompt for its own run, and a change to these
+  workflows can be tried only once it is on a base branch. Use
+  oxcaml/MocksCaml for that.
 - Nix substitutes from the `oxcaml` Cachix cache without an auth token, so
   nothing built in a Claude session can enter the cache.
 - `bash: [":*"]` allows any command. The command list is not the boundary. The
