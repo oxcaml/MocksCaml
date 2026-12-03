@@ -333,9 +333,13 @@ When the run was started from a pull request:
   `agent/<short-topic>` (the name must start with `agent/`), and call the
   `create_pull_request` tool with `base` set to the pull request's branch,
   named above. The title and description say what you changed, why, and
-  exactly what you built and which tests you ran. A separate job publishes the
-  branch. Then tell the maintainer with `add_comment` that the commits are on
-  their way.
+  exactly what you built and which tests you ran. After this run, a separate
+  job pushes your commits to a new branch under `agent/`. Then either a draft
+  pull request from that branch into the base is opened, or, where that is not
+  possible, an issue with a link that a person uses to open it. You cannot
+  know which. Tell the maintainer exactly that with `add_comment`, and name
+  the base. Do not promise a pull request, and do not say that there will be
+  no issue.
 - If nothing needs saying or changing, or you could not finish, do not commit
   partial work. Call the `noop` tool and say why.
 
