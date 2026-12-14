@@ -2,8 +2,9 @@
 
 Shared background for the two Claude workflows:
 
-- `.github/workflows/claude.md`: `/claude` in a comment on a pull request, or
-  a task started by hand. Claude can build and test, and can hand back commits.
+- `.github/workflows/claude.md`: `/claude` in a comment in a pull request's
+  conversation, or a task started by hand from `main`. Claude can build and
+  test, and can hand back commits.
 - `.github/workflows/claude-review.md`: a code review when the `claude-review`
   label is applied.
 
@@ -31,15 +32,16 @@ lists under `safe-outputs`.
 
 | Job | What runs in it | Can write |
 |---|---|---|
-| `pre_activation` | gh-aw's script: is the person allowed to start a run? In `claude.md` also our check of the pull request's branch | nothing |
+| `pre_activation` | gh-aw's script: is the person allowed to start a run? In `claude.md` also our check of the pull request's branch | nothing. In `claude.md` it is in the environment `ox-machinae` (below) |
 | `activation` | gh-aw's script: builds the prompt | `claude.md`: a reaction and a status comment on the pull request (`issues: write`, `pull-requests: write`). `claude-review.md`: nothing |
 | `agent` | Claude, in the sandbox | nothing. `id-token: write` is only the Anthropic login (below) |
 | `detection` | a second model pass over Claude's requests and commits | nothing |
-| `safe_outputs` | gh-aw's script: carries out the requests | `claude.md`: `contents: write`, `issues: write`, `pull-requests: write`. `claude-review.md`: `pull-requests: write` |
-| `conclusion` | gh-aw's script: final report | the same as `safe_outputs`. gh-aw has no setting that removes this |
+| `safe_outputs` | gh-aw's script: carries out the requests | `claude.md`: `contents: write`, `issues: write`, `pull-requests: write`, and it is the one job that asks for the GitHub App's token (below). `claude-review.md`: `pull-requests: write` |
+| `conclusion` | gh-aw's script: final report | the same write permissions as `safe_outputs`; gh-aw has no setting that removes this. In `claude.md` it is in the environment too, and does not name the App's key |
 
-The `permissions:` block of each job in the `.lock.yml` is the authority. Read
-it again after every change and every gh-aw upgrade.
+The `permissions:` block of each job in the `.lock.yml` is the authority for
+the workflow's token. Read it again after every change and every gh-aw
+upgrade. What the GitHub App may do is set on the App (below).
 
 ## What keeps the write jobs in bounds
 
@@ -56,12 +58,14 @@ it again after every change and every gh-aw upgrade.
   rulesets, "Workflow tokens may write only under agent/ (branches)" and
   "Workflow tokens may not write tags", refuse a workflow's token every tag
   and every branch outside `agent/`. People, Dependabot and the merge queue
-  are on the rulesets' bypass lists; `github-actions[bot]` is not. Do not add
-  it.
-- **The workflows use their own token and no other** (the `github-token:`
-  lines, and `github-token-for-extra-empty-commit: none`). The rulesets would
-  not confine a personal token or a GitHub App's token. gh-aw still reads some
-  repository secrets by name: to check them, to redact them from logs, and
+  are on the rulesets' bypass lists; `github-actions[bot]` and the GitHub App
+  (below) are not. Do not add them.
+- **The workflows use their own token, with one exception**: in `claude.md`,
+  the GitHub App (below) pushes Claude's branch and opens its pull request.
+  Everything else uses the workflow's token (the `github-token:` lines, and
+  `github-token-for-extra-empty-commit: none`). The rulesets would not
+  confine a personal token. gh-aw still reads some repository secrets by
+  name: to check them, to redact them from logs, and
   (`GH_AW_DEFAULT_OTLP_...`) to send telemetry about runs to an endpoint. Do
   not create a repository secret whose name starts with `GH_AW_`.
 - **Jane Street's internal CI (the `jane` check) never builds the compiler
@@ -80,9 +84,136 @@ it again after every change and every gh-aw upgrade.
 - **GitHub Actions cannot open or approve pull requests here.** That is the
   organization setting "Allow GitHub Actions to create and approve pull
   requests", and it stays off: with it on, anyone with write access could have
-  a workflow approve their own pull request. So when Claude has commits,
-  `safe_outputs` pushes the branch and opens an issue with a link that opens
-  the pull request.
+  a workflow approve their own pull request. So in `claude.md` a GitHub App
+  opens the pull request for Claude's commits (below).
+
+## The GitHub App
+
+In `claude.md`, a GitHub App creates the new branch under `agent/` with
+Claude's commits and opens the draft pull request from it. gh-aw's publish
+job does this with a token for the App instead of the workflow's token. Only
+that one kind of request uses the App. Claude's comments and reviews, the
+reaction and the status comment are still posted with the workflow's token,
+as `github-actions[bot]`. `claude-review.md` does not use the App.
+
+On oxcaml/oxcaml the App is named ox-machinae and acts as `ox-machinae[bot]`.
+The environment that holds its key has the same name, `ox-machinae`.
+
+An App's token does not obey a workflow's `permissions:`. Whoever can use the
+key can do everything the App is allowed to do. So what matters is what the
+App may do and who can reach its key.
+
+**What the App may do.** An administrator sets it up like this, and it must
+stay so:
+
+- Three repository permissions: "Contents", "Issues" and "Pull requests",
+  each "Read and write". gh-aw asks for a token with exactly these, and
+  cannot use an App with fewer. Never "Workflows": without it GitHub refuses
+  a push that changes a workflow file. Nothing else.
+- Owned by the oxcaml organization, installed on this repository only. gh-aw
+  asks for a token for this repository alone, but do not rely on that.
+- Never on a ruleset's bypass list. The two rulesets then refuse the App
+  every tag and every branch outside `agent/`, as they do a workflow's
+  token. On a bypass list, the App could write any branch that has no branch
+  protection.
+- One App for each repository. oxcaml/MocksCaml has its own App and key: its
+  `main` has no review requirement, so its key must not work here.
+
+With these, the key allows, among other things: creating, changing and
+deleting branches under `agent/`; opening, editing, closing and labeling
+pull requests and issues, and commenting on them; and reviews, including
+approving a pull request that the App did not open. An approval from an App
+that can write contents may count as a required review. The workflow does
+far less (next), and never asks for an approval.
+
+**What the publish job does with the token.** gh-aw's script uses it, never
+Claude, and only for a request to open a pull request:
+
+- It creates the branch and the commits through GitHub's API, opens the
+  draft pull request, and adds the labels.
+- If GitHub's API refuses the commits, the script pushes them with the
+  workflow's token instead. The rulesets apply to both tokens.
+- If GitHub refuses the pull request, the script opens an issue with a
+  command that opens it, as the App.
+- It never force-pushes, deletes a branch, or changes an existing pull
+  request. The branch name always ends in a random suffix.
+- Claude names the branch that the pull request goes into. Any existing
+  branch is accepted.
+- Claude can name labels for the pull request, and gh-aw adds any of them:
+  in gh-aw 1.2.2 `allowed-labels` is not enforced for a pull request. Some
+  labels here skip a check (`merlin-emergency-skip`, `skip 80ch`,
+  `skip xxx`). Read the labels of Claude's pull request when you review it.
+
+gh-aw asks for the token in every run of the publish job, also when Claude
+only comments, just before it publishes. It revokes the token when the job
+ends; if that fails, the token expires within an hour.
+
+**Who can reach the key.**
+
+- The key is the secret `OX_MACHINAE_PRIVATE_KEY` of the environment
+  `ox-machinae`, and that environment's deployment branches are limited to
+  `main`. GitHub hands an environment's secrets only to a job that names the
+  environment, and lets a job into this one only in a run from `main`. A
+  workflow that someone pushes to another branch can name the environment
+  and is refused, and so is a run that a pull request event starts. The key
+  must never be a repository or organization secret: a workflow on any
+  branch can read those.
+- Only a run from `main` gets past the first job. GitHub runs a workflow for
+  a comment in a pull request's conversation from `main`, whatever the pull
+  request's branches are. A run started by hand from another branch is
+  refused. This is why `/claude` does not work in a review comment on a line
+  of the diff: GitHub would run that from the pull request's merge commit.
+- **Any workflow file on `main` can name the environment**, not only
+  `claude.lock.yml`. What protects the key is the review of changes to
+  `.github/workflows/` on `main`. On oxcaml/oxcaml, `CODEOWNERS` lists that
+  directory, with owners who know these workflows. Keep it there, and keep
+  the review by code owners required on `main`.
+- Only repository administrators can change an environment or its secrets.
+  Organization owners and the App's managers can make a new key.
+- gh-aw puts three jobs of `claude.md` in the environment: `pre_activation`,
+  `safe_outputs` and `conclusion`. Only one step, in `safe_outputs`, names
+  the key. Claude's job and the detection job are not in the environment.
+- The App's client ID is the repository variable `OX_MACHINAE_CLIENT_ID`. It
+  is an identifier, not a credential.
+
+**Setting it up, in this order.** GitHub creates an environment that does not
+exist, without any rule, the first time a job names it. So:
+
+1. Create the environment `ox-machinae` with its rule (only the branch
+   `main`), or put the rule on it if it exists already.
+2. Read the rule back through the API.
+3. Only then store the key in the environment, and delete the key file.
+
+Never add a branch or a pattern to the environment's rule, and never one for
+pull request refs.
+
+**When the App is absent or broken.**
+
+- Not set up (the variable or the secret is empty): the publish job uses the
+  workflow's token. It pushes the branch and opens an issue with a link that
+  opens the pull request.
+- Set up but broken (a wrong key, or the App is not installed here): the
+  step that asks for the token fails before anything is published. Every
+  `/claude` run then publishes none of Claude's requests, its answer
+  included, until someone fixes the App or removes the variable. gh-aw's
+  reaction and status comment still appear.
+
+**A pull request that the App opens starts CI at once**, like one that a
+person opens. So the `pull_request` workflows build and test Claude's code
+before anyone has read it. They run from the workflow files of the branch
+that the pull request goes into, which Claude chose. Claude cannot change
+workflow files (above), and those jobs have read-only tokens. Such a run can
+write the Actions cache, but only in the scope of its own pull request,
+which only later runs for the same pull request read.
+
+GitHub gives a run the repository secrets that its workflow file names, and
+code in a job can read them from the runner, also when the step that names
+the secret is skipped. So **a repository secret that any workflow started by
+a pull request names, on any branch, is within reach of Claude's code.**
+Today there is one: `METRICS_REPO_TOKEN`, in `build.yml`. Move it to an
+environment limited to `main` and delete the repository secret before the
+App is set up here. Keep no repository secret after that. The `jane` check
+still does not build a branch under `agent/`.
 
 ## Upgrading gh-aw
 
@@ -103,22 +234,38 @@ An upgrade goes like this:
    the pull request's branch, and pushes the result to it. A workflow cannot do
    this step: GitHub lets no workflow token write workflow files.
 4. Before merging, read the diff of the `.lock.yml` files: each job's
-   `permissions:` and which token each step uses. Then remove the entries of
-   `.github/zizmor.yml` one rule at a time, run zizmor, and put back only what
-   is still needed.
+   `permissions:`, which token each step uses, and which jobs have
+   `environment:` (in `claude.lock.yml`: `pre_activation`, `safe_outputs`
+   and `conclusion`, each with `deployment: false`). Then remove the entries
+   of `.github/zizmor.yml` one rule at a time, run zizmor, and put back only
+   what is still needed.
+
+gh-aw 1.2.2 prints one warning for `claude.md`: "Failed to parse frontmatter
+config; some frontmatter settings may be ignored". The cause is the
+`safe-outputs.environment` setting in the form with `deployment: false`,
+which gh-aw documents and compiles correctly but one of its own readers
+rejects. No setting that `claude.md` uses is ignored: the lock file has the
+environment on the three jobs and is otherwise as before. A setting added
+later could be ignored without another warning, so after any change to
+`claude.md` check that the lock file shows it. When an upgrade makes the
+warning go away, remove this paragraph.
 
 GitHub can also force an upgrade. At the start of every run, gh-aw fetches a
 compatibility list from github/gh-aw-actions and refuses to go on if the gh-aw
 version that compiled the workflow is blocked there or older than the minimum.
+If it cannot fetch the list, the run goes on.
 When that happens, `/claude` and the reviews fail, with that reason in the run,
 until the steps above are done. The rest of CI is not affected.
 
 ## How to take Claude's commits
 
-- **Claude worked on your pull request.** Open the pull request from the
-  `agent/` branch into your branch (the link is in the issue), read it, and
-  merge it. The merge is where you take responsibility for the code. Check
-  that the pull request goes into your branch and shows only Claude's commits.
+- **Claude worked on your pull request.** A draft pull request from the
+  `agent/` branch is opened for you. Claude is told to open it into your
+  branch. (Where the GitHub App is not set up, you get an issue with a link
+  that opens it.) Read it, and merge it. The merge is where you take
+  responsibility for the code. Check that the pull request goes into your
+  branch and shows only Claude's commits: anyone with write access can push
+  to a branch under `agent/`.
 - **Otherwise** the pull request goes into `main`, where it cannot merge as it
   is: `jane` does not run for a branch under `agent/`. Check out the commit,
   read the whole change against `main`, and push that same commit to a branch
@@ -139,11 +286,16 @@ machine before you take it.
 
 Only people with the write, maintain or admin role (`roles:`). gh-aw checks
 this in `pre_activation`, before anything from the pull request is checked out
-or run. A GitHub App cannot start a run (`bots:` is not set).
+or run. `bots:` is not set, so a GitHub App can start a run only if GitHub
+reports one of those roles for it. gh-aw's source says that GitHub does not.
 
 Neither workflow runs on a pull request from a fork, as before. Both run on
 pull requests from branches under `agent/`, so Claude can be asked to review
 or to go on with its own work.
+
+`/claude` works at the start of a comment in a pull request's conversation.
+It does not work in a review comment on a line of the diff (see "The GitHub
+App").
 
 The workflows that these two replaced, `claude.yml` and `claude-review.yml`,
 are disabled in the repository's Actions settings. Leave them disabled.
@@ -151,11 +303,12 @@ Branches made before they were deleted still carry the files, and for a
 label or an inline review comment GitHub takes the workflow file from the pull
 request's merge with its base branch, not from `main`.
 
-A run of `claude.md` that is started by hand works on the branch it was
-started from and on nothing else. gh-aw's `aw_context` input, which can name
-any pull request to check out, must be empty. The branch must not be under
-`agent/`: a run started by hand uses the workflow file of its branch, and on
-an agent branch Claude chose the commit that file comes from.
+A run of `claude.md` that is started by hand must be started from `main`, and
+works on `main`. A run started by hand uses the workflow file of its branch:
+the file on another branch was not reviewed, and on an agent branch Claude
+chose the commit that file comes from. The environment refuses such a run in
+its first job. gh-aw's `aw_context` input, which can name any pull request to
+check out, must be empty.
 
 ## Authentication: Workload Identity Federation
 
@@ -192,11 +345,11 @@ It grants no write access to anything on GitHub.
   in the tree are the pull request's.
 - Claude's job can read the Actions cache and cannot write it (`cache-mode:
   read` in the `.lock.yml`).
-- For a label or an inline review comment, gh-aw reads the prompt (the `.md`
-  file) from the pull request's base branch, not from the pull request. So a
-  pull request cannot change the prompt for its own run, and a change to these
-  workflows can be tried only once it is on a base branch. Use
-  oxcaml/MocksCaml for that.
+- For a label (`claude-review.md`), gh-aw reads the prompt (the `.md` file)
+  from the pull request's base branch, not from the pull request. For a
+  comment (`claude.md`) it reads it from `main`. So a pull request cannot
+  change the prompt for its own run, and a change to these workflows can be
+  tried only once it is on a base branch. Use oxcaml/MocksCaml for that.
 - Nix substitutes from the `oxcaml` Cachix cache without an auth token, so
   nothing built in a Claude session can enter the cache.
 - `bash: [":*"]` allows any command. The command list is not the boundary. The
@@ -208,15 +361,17 @@ Pull request titles, bodies, comments and code are attacker-influenced on a
 public repository, and Claude reads them. Assume that an injection succeeds.
 In one run it can then get at most: in `claude.md`, one comment, one review
 with up to 20 inline comments, one branch under `agent/` and one issue or
-draft pull request for it; in `claude-review.md`, one review with up to 30
-inline comments. It can also spend the run's model budget. gh-aw counts
-spending in "AI credits" of $0.01, from its own price table, and stops a job
-at a limit: 10,000 ($100) in both workflows, or the value of the repository
-variable `CLAUDE_MAX_AI_CREDITS` (a positive whole number; gh-aw falls back
-to 1,000 if it is not a number). The limit applies to Claude's job and,
-separately, to the detection job. gh-aw's daily limit does not apply to runs
-that a comment, a label or a person starts, so the overall limit is the spend
-cap of the Anthropic workspace. It cannot push anywhere else, approve or
+draft pull request for it, with labels of its choice, and what that pull
+request starts: CI on its code, and the workflows that react to a label; in
+`claude-review.md`, one review with up to 30 inline comments. It can also
+spend the run's model budget. gh-aw counts spending in "AI credits" of $0.01,
+from its own price table, and stops a job at a limit: 10,000 ($100) in both
+workflows, or the value of the repository variable `CLAUDE_MAX_AI_CREDITS` (a
+positive whole number; if it is not a number, gh-aw falls back to 1,000 for
+Claude's job and 400 for the detection job). The limit applies to Claude's job
+and, separately, to the detection job. gh-aw's daily limit does not apply to
+runs that a comment, a label or a person starts, so the overall limit is the
+spend cap of the Anthropic workspace. It cannot push anywhere else, approve or
 merge a pull request, or change workflows.
 
 Every run is public. The request, Claude's transcript and its commits are

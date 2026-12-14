@@ -11,15 +11,16 @@
 #
 # Claude for pull requests. Two ways to start it:
 #
-# - Write a comment on a pull request that starts with `/claude`, followed by
-#   what you want. Only people with write access can do this.
-# - Run this workflow by hand with a task.
+# - Write a comment in a pull request's conversation that starts with
+#   `/claude`, followed by what you want. Only people with write access can
+#   do this. (Not in a review comment on a line of the diff: see `events`.)
+# - Run this workflow by hand, from main, with a task.
 #
 # Claude works in a sandbox on a checkout of the repository, in the Nix
 # devShell, and can build and test. It can answer in a comment, post inline
 # review comments with suggestion blocks, and commit. It cannot push. When it
 # has commits, a separate job publishes them as a new branch under `agent/`
-# for a person to review.
+# and opens a draft pull request from it, for a person to review.
 #
 # .github/claude-code-security.md says which jobs can write and what keeps them
 # in bounds, and how to take Claude's commits. The comments below justify this
@@ -31,7 +32,12 @@ description: "Claude: answers /claude on pull requests, or takes a task; its com
 on:
   slash_command:
     name: claude
-    events: [pull_request_comment, pull_request_review_comment]
+    # Comments in a pull request's conversation only. GitHub runs this
+    # workflow for such a comment from main, whatever the pull request's
+    # branches are. For a review comment on a line of the diff it would run
+    # it from the pull request's merge commit, and the environment under
+    # `safe-outputs` admits only runs from main.
+    events: [pull_request_comment]
   workflow_dispatch:
     inputs:
       task:
@@ -60,7 +66,7 @@ on:
       if: github.event_name != 'workflow_dispatch'
       env:
         GH_TOKEN: ${{ github.token }}
-        PR_URL: ${{ github.event.issue.pull_request.url || github.event.pull_request.url }}
+        PR_URL: ${{ github.event.issue.pull_request.url }}
         COMMENT_BODY: ${{ github.event.comment.body }}
       run: |
         case "$COMMENT_BODY" in /claude*) ;; *) exit 0 ;; esac
@@ -88,19 +94,22 @@ jobs:
 # this file: the rulesets that keep this workflow's token inside agent/ exist
 # in these two, and not in forks.
 #
-# A run started by hand uses the workflow file of the branch it is started
-# from (github.ref). Never from an agent branch: there, Claude chose the commit
-# that this file comes from, which could be an old one. And gh-aw's own
-# `aw_context` input must be empty: with it, gh-aw would check out any pull
-# request it names, a fork's too.
-if: (github.repository == 'oxcaml/oxcaml' || github.repository == 'oxcaml/MocksCaml') && startsWith(github.ref, 'refs/heads/agent/') == false && ((github.event_name == 'workflow_dispatch' && github.event.inputs.aw_context == '') || needs.pre_activation.outputs.head_ok == 'true')
+# Only in a run from main. A /claude comment always is one. A run started by
+# hand uses the workflow file of the branch it is started from (github.ref),
+# so it must be started from main: the file on another branch was not
+# reviewed, and on an agent branch Claude chose the commit it comes from. The
+# environment under `safe-outputs` already refuses such a run in gh-aw's
+# first job; this is a second check. And gh-aw's own `aw_context` input must
+# be empty: with it, gh-aw would check out any pull request it names, a
+# fork's too.
+if: (github.repository == 'oxcaml/oxcaml' || github.repository == 'oxcaml/MocksCaml') && github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && github.event.inputs.aw_context == '') || needs.pre_activation.outputs.head_ok == 'true')
 
 concurrency:
   # One Claude session at a time for each pull request; later requests wait.
   # GitHub starts this workflow for every comment in the repository. A comment
   # that does not start with /claude gets a group of its own, so that it does
   # not wait behind a session.
-  group: claude-${{ github.event.issue.number || github.event.pull_request.number || github.run_id }}-${{ startsWith(github.event.comment.body, '/claude') && 'request' || github.run_id }}
+  group: claude-${{ github.event.issue.number || github.run_id }}-${{ startsWith(github.event.comment.body, '/claude') && 'request' || github.run_id }}
   queue: max
   # Give each run its own slot for gh-aw's last job, so that one run's report
   # does not wait for another's.
@@ -221,10 +230,26 @@ tools:
     github-token: ${{ secrets.GITHUB_TOKEN }}
 
 safe-outputs:
+  # gh-aw's first job, the publish job and the final-report job run in this
+  # environment; gh-aw has one setting for the three. The environment's
+  # deployment branches are limited to main. So GitHub refuses these jobs in a
+  # run from any other ref, and gives the environment's secret, the key of the
+  # GitHub App below, only to a run from main. Claude's job and the detection
+  # job are not in it. See "The GitHub App" in .github/claude-code-security.md.
+  #
+  # gh-aw 1.2.2 documents this form but warns "Failed to parse frontmatter
+  # config" when it compiles it. The lock file is still complete; see
+  # "Upgrading gh-aw" in that file. Do not change this to the bare name
+  # `environment: ox-machinae`: that records a deployment for every comment.
+  environment:
+    name: ox-machinae
+    # Use the environment's secret and rule, but record no deployment.
+    deployment: false
   # This workflow's own token and no other, in the publish and final-report
-  # jobs. The repository rulesets confine this token to agent/; they would not
-  # confine a personal token. Without this line gh-aw prefers a repository
-  # secret named GH_AW_GITHUB_TOKEN if someone creates one.
+  # jobs, for everything but `create-pull-request`. The repository rulesets
+  # confine this token to agent/; they would not confine a personal token.
+  # Without this line gh-aw prefers a repository secret named
+  # GH_AW_GITHUB_TOKEN if someone creates one.
   github-token: ${{ secrets.GITHUB_TOKEN }}
   # Claude's answer, on the pull request it was asked on.
   add-comment:
@@ -237,6 +262,23 @@ safe-outputs:
     max: 1
     allowed-events: [COMMENT]
   create-pull-request:
+    # A GitHub App pushes the branch and opens the pull request: GitHub
+    # Actions may not open pull requests in this organization. Only this
+    # output uses the App. gh-aw asks for a token for this repository with
+    # the three permissions that the App has: contents, issues and pull
+    # requests. The repository rulesets confine the App to agent/, as they do
+    # the workflow's token; never put the App on a ruleset's bypass list.
+    # OX_MACHINAE_CLIENT_ID is a repository variable, an identifier. The key
+    # is a secret of the environment above and must never be a repository
+    # secret, which a workflow on any branch can read.
+    #
+    # Where the App is not set up (either value is empty), the publish job
+    # uses the workflow's own token: it pushes the branch and opens an issue
+    # with a link that opens the pull request.
+    github-app:
+      client-id: ${{ vars.OX_MACHINAE_CLIENT_ID }}
+      private-key: ${{ secrets.OX_MACHINAE_PRIVATE_KEY }}
+      ignore-if-missing: true
     # Do not change this on its own: the prefix here and the one in Jane
     # Street's internal CI must change together. Ask @jvanburen. The publish
     # job prepends it to any branch name that does not already start with it.
@@ -245,14 +287,19 @@ safe-outputs:
     # request unless Claude's local branch is already named agent/....
     allowed-branches: ["agent/**"]
     # Claude names the branch its pull request goes into: the branch of the
-    # pull request it was asked on, or main. Any branch is accepted. Where a
-    # pull request points decides nothing by itself; a person merges it.
+    # pull request it was asked on, or main. Any branch is accepted. A
+    # person merges the pull request. Until then its base decides one thing:
+    # CI runs on Claude's code from that branch's workflow files. See "The
+    # GitHub App" in .github/claude-code-security.md.
     allowed-base-branches: ["*"]
     draft: true
     title-prefix: "[agent] "
     # `fallback-labels` fixes the labels of the issue that is opened when the
     # pull request cannot be; without it Claude could choose them. On a pull
-    # request, Claude can add labels to the one given here.
+    # request, Claude can add any labels to the one given here: gh-aw 1.2.2
+    # accepts `allowed-labels` for this output but does not enforce it. Some
+    # labels skip a check (merlin-emergency-skip, skip 80ch, skip xxx), so
+    # read the labels of a pull request from Claude when you review it.
     labels: [agent]
     fallback-labels: [agent]
     max: 1
@@ -290,7 +337,7 @@ safe-outputs:
 # Request
 
 If this run was started from a pull request, it is pull request
-#${{ github.event.issue.number || github.event.pull_request.number }}, its
+#${{ github.event.issue.number }}, its
 branch is `${{ needs.pre_activation.outputs.head_ref }}`, and a maintainer wrote
 this there:
 
