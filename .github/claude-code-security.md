@@ -53,7 +53,9 @@ upgrade. What the GitHub App may do is set on the App (below).
   still updated, and the run's summary page and artifacts still show what
   Claude wrote.
 - **Commits go to one new branch under `agent/`.** `safe_outputs` forces the
-  name (`branch-prefix`).
+  name (`branch-prefix`). When Claude is asked on an agent pull request,
+  they can also be added to that pull request's branch, which is under
+  `agent/` too ("Follow-up commits" below).
 - **GitHub itself refuses a workflow's token anything else.** Two repository
   rulesets, "Workflow tokens may write only under agent/ (branches)" and
   "Workflow tokens may not write tags", refuse a workflow's token every tag
@@ -127,7 +129,10 @@ that can write contents may count as a required review. The workflow does
 far less (next), and never asks for an approval.
 
 **What the publish job does with the token.** gh-aw's script uses it, never
-Claude, and only for a request to open a pull request:
+Claude, and only for two kinds of request: to open a pull request, and to add
+commits to an agent pull request ("Follow-up commits" below). gh-aw asks for a
+separate token for each. The one for follow-up commits is smaller: it can
+write contents and read pull requests. For a request to open a pull request:
 
 - It creates the branch and the commits through GitHub's API, opens the
   draft pull request, and adds the labels.
@@ -144,9 +149,9 @@ Claude, and only for a request to open a pull request:
   labels here skip a check (`merlin-emergency-skip`, `skip 80ch`,
   `skip xxx`). Read the labels of Claude's pull request when you review it.
 
-gh-aw asks for the token in every run of the publish job, also when Claude
-only comments, just before it publishes. It revokes the token when the job
-ends; if that fails, the token expires within an hour.
+gh-aw asks for both tokens in every run of the publish job, also when Claude
+only comments, just before it publishes. It revokes them when the job ends;
+if that fails, they expire within an hour.
 
 **Who can reach the key.**
 
@@ -215,6 +220,89 @@ environment limited to `main` and delete the repository secret before the
 App is set up here. Keep no repository secret after that. The `jane` check
 still does not build a branch under `agent/`.
 
+## Follow-up commits
+
+An agent pull request is one whose branch is under `agent/` and that has the
+title prefix `[agent] ` and the label `agent`. The publish job makes them.
+gh-aw does not check who opened one.
+
+When `/claude` is written on an agent pull request, and Claude has commits,
+the publish job adds them to that pull request's branch
+(`push-to-pull-request-branch` in `claude.md`). Nothing else changes: Claude
+still cannot push, and the same job publishes after the detection job has
+passed.
+
+**Where the commits go is not Claude's choice.** The pull request is the one
+that the comment is on, and the branch is that pull request's branch, which
+gh-aw asks GitHub for. A run started by hand has no pull request, so it
+cannot push to one. gh-aw adds commits on top of the branch and does not
+replace history. It refuses a closed pull request, a pull request from a
+fork, and a change to a protected file.
+
+**What keeps this to branches under `agent/`.** Four checks, in the order in
+which they are made:
+
+1. Our own step in the publish job, `agent_pr`, reads the branch of the pull
+   request that the comment is on. Only for a plain name under `agent/`, in
+   this repository, does it give gh-aw a pull request to push to
+   (`target`). Otherwise gh-aw refuses the request. This check depends on
+   no setting of the repository, and neither Claude nor a title or a label
+   can change its answer. It also refuses a branch name that gh-aw would
+   rewrite before it pushes (one with "--", for example): gh-aw would
+   otherwise push to the rewritten name.
+2. gh-aw refuses a branch that GitHub reports as protected
+   (`check-branch-protection`, on by default). The repository's branch
+   ruleset covers every branch outside `agent/`, so GitHub reports those as
+   protected. This check is not complete on its own: if GitHub answers the
+   question with "forbidden" or "not found", gh-aw goes on.
+3. The pull request's title must start with `[agent] ` and the pull request
+   must have the label `agent` (`required-title-prefix`, `required-labels`).
+4. GitHub's rulesets refuse the push itself, for the workflow's token and
+   for the App.
+
+**Never change `target`, never remove `required-title-prefix` or
+`required-labels`, and never turn `check-branch-protection` off.** With
+another `target`, check 1 is gone. Without the title and the label, any
+otherwise eligible pull request from a branch under `agent/` qualifies,
+whoever made the branch.
+
+**What depends on the rulesets.** Checks 2 and 4. If the rulesets were
+disabled or set to "evaluate", check 1 would still keep Claude's commits
+off every branch outside `agent/`, and so away from Jane Street's internal
+CI. Anyone with write access can give a pull request the title and the
+label, so check 3 is not a boundary: it keeps the push to pull requests
+that are marked as Claude's.
+
+**Which token pushes.** The App, so that CI runs again on the new commits.
+Where the App is not set up, the workflow's token pushes, and CI does not
+start. If GitHub's API refuses the commits, gh-aw pushes them with the
+workflow's token (`git push`, only as a fast-forward), as it does for a new
+branch; those commits are not signed by GitHub.
+
+**Limits.** One request in a run. gh-aw's 4 MB limits apply: to the patch,
+to the content of the changed files, and to each commit. gh-aw 1.2.2 has no
+setting that limits the number of files here, unlike for a new branch. In
+one run Claude can ask for both a new pull request and a push to the agent
+pull request that it was asked on; the prompt tells it to use one.
+
+**When the push is refused or fails**, gh-aw puts a warning with the reason
+above Claude's comment, if Claude's comment comes after the request. Two
+things to know:
+
+- If the branch moved while Claude worked, gh-aw first tries to put
+  Claude's commits on top of the new tip. If that does not work, the push
+  fails. For one kind of failure, a push that GitHub rejects as not a
+  fast-forward, gh-aw's default would open a second pull request; that is
+  turned off (`fallback-as-pull-request: false`), because that pull request
+  would have neither the title prefix nor the label.
+- gh-aw publishes the commits one after the other. If a later one fails,
+  the earlier ones stay on the branch, although the warning says that the
+  changes were not applied.
+
+**Where the App is not set up**, a person opens the pull request from the
+link in the issue. The link fills in the title. The person must add the
+label `agent`; without it a follow-up is refused.
+
 ## Upgrading gh-aw
 
 The compiled `.lock.yml` files, the actions they pin and gh-aw's compiler
@@ -234,11 +322,14 @@ An upgrade goes like this:
    the pull request's branch, and pushes the result to it. A workflow cannot do
    this step: GitHub lets no workflow token write workflow files.
 4. Before merging, read the diff of the `.lock.yml` files: each job's
-   `permissions:`, which token each step uses, and which jobs have
-   `environment:` (in `claude.lock.yml`: `pre_activation`, `safe_outputs`
-   and `conclusion`, each with `deployment: false`). Then remove the entries
-   of `.github/zizmor.yml` one rule at a time, run zizmor, and put back only
-   what is still needed.
+   `permissions:`, which token each step uses, which jobs have `environment:`
+   (in `claude.lock.yml`: `pre_activation`, `safe_outputs` and `conclusion`,
+   each with `deployment: false`), and that `push_to_pull_request_branch` in
+   the publish step's settings still has its `target` from the step
+   `agent_pr`, `title_prefix` and `required_labels`, and no
+   `check_branch_protection`. Then remove the entries of
+   `.github/zizmor.yml` one rule at a time, run zizmor, and put back only what
+   is still needed.
 
 gh-aw 1.2.2 prints one warning for `claude.md`: "Failed to parse frontmatter
 config; some frontmatter settings may be ignored". The cause is the
@@ -265,7 +356,9 @@ until the steps above are done. The rest of CI is not affected.
   that opens it.) Read it, and merge it. The merge is where you take
   responsibility for the code. Check that the pull request goes into your
   branch and shows only Claude's commits: anyone with write access can push
-  to a branch under `agent/`.
+  to a branch under `agent/`. To have Claude go on with that work, write
+  `/claude` on the draft pull request: its new commits are added there
+  ("Follow-up commits" above).
 - **Otherwise** the pull request goes into `main`, where it cannot merge as it
   is: `jane` does not run for a branch under `agent/`. Check out the commit,
   read the whole change against `main`, and push that same commit to a branch
@@ -361,7 +454,8 @@ Pull request titles, bodies, comments and code are attacker-influenced on a
 public repository, and Claude reads them. Assume that an injection succeeds.
 In one run it can then get at most: in `claude.md`, one comment, one review
 with up to 20 inline comments, one branch under `agent/` and one issue or
-draft pull request for it, with labels of its choice, and what that pull
+draft pull request for it, with labels of its choice, and new commits on the
+branch of the agent pull request that it was asked on, and what such a pull
 request starts: CI on its code, and the workflows that react to a label; in
 `claude-review.md`, one review with up to 30 inline comments. It can also
 spend the run's model budget. gh-aw counts spending in "AI credits" of $0.01,
