@@ -22,9 +22,10 @@ on:
   workflow_dispatch:
 
 # Only in this repository and in oxcaml/MocksCaml (where we rehearse workflow
-# changes). The same two rules as claude.md for a run started by hand: never
-# from an agent branch, and gh-aw's own `aw_context` input must be empty (with
-# it, gh-aw would check out any pull request it names).
+# changes). Two rules for a run started by hand: never from an agent branch,
+# where Claude chose the commit that this file comes from, and gh-aw's own
+# `aw_context` input must be empty (with it, gh-aw would check out any pull
+# request it names).
 if: (github.repository == 'oxcaml/oxcaml' || github.repository == 'oxcaml/MocksCaml') && startsWith(github.ref, 'refs/heads/agent/') == false && github.event.inputs.aw_context == ''
 
 permissions:
