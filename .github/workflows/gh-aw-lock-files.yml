@@ -60,7 +60,7 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Install gh-aw
-        uses: github/gh-aw/actions/setup-cli@399a445fe2d8926c616b54b1b82a16b5b2be4445 # v1.2.2
+        uses: github/gh-aw/actions/setup-cli@6f07959bbeab37750e2a2f64e660a4277f95448f # v1.4.4
         with:
           version: ${{ steps.version.outputs.version }}
 
